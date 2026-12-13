@@ -1,19 +1,23 @@
 import * as pdfjs from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as EventoPuntatore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as EventoPuntatore } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, get, patch, type Documento } from '../api';
 import { avvisa } from '../dialoghi';
 import { useSessione } from '../sessione';
 import { Cronometro, useInizioLezione } from './Cronometro';
-import { useDiretta, type MessaggioDiretta } from './diretta';
+import { useDiretta } from './diretta';
+import { letturaFigura, campionaFigura, type Piano } from './figure';
+import { LaserSorvolo } from './Laser';
+import { FormaInCorso, SegniSalvati, type Costruzione } from './Segni';
+import { PREFERITI_INIZIALI, SCHEDA_STRUMENTI, strumentoValido, type Strumento } from './strumenti';
 import { PaginaPdf } from './PaginaPdf';
 import { usePennaVicina } from './penna';
 import { Registratore, registrazioneSupportata } from './registratore';
 import { esciSchermoIntero, inSchermoIntero, useSchermoIntero } from './schermoIntero';
 import { Tavolozza } from './Tavolozza';
-import { forma, LARGHEZZA, nuovoId, semplifica, tocca, type Strumento, type Tratto } from './tratti';
+import { aManoLibera, cancellaPezzo, LARGHEZZA, nuovoId, semplifica, tocca, type PuntoSegno, type Tratto } from './tratti';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -21,15 +25,26 @@ type Punto = [number, number, number];
 type Vista = { scala: number; x: number; y: number };
 
 const PREFERENZE = 'aqf.penna';
-function preferenze(): { strumento: Strumento; colore: string; spessore: number } {
+function preferenze(): { strumento: Strumento; colore: string; spessore: number; preferiti: Strumento[] } {
+  const base = { strumento: 'penna' as Strumento, colore: '#e53935', spessore: 3, preferiti: PREFERITI_INIZIALI };
   try {
     const v = JSON.parse(localStorage.getItem(PREFERENZE) ?? 'null');
-    if (v?.strumento && v?.colore && v?.spessore) return v;
+    if (!v) return base;
+    return {
+      strumento: strumentoValido(v.strumento) ? v.strumento : base.strumento,
+      colore: typeof v.colore === 'string' ? v.colore : base.colore,
+      spessore: typeof v.spessore === 'number' ? v.spessore : base.spessore,
+      preferiti: Array.isArray(v.preferiti) ? v.preferiti.filter(strumentoValido) : base.preferiti,
+    };
   } catch {
-    /* niente */
+    return base;
   }
-  return { strumento: 'penna', colore: '#e53935', spessore: 3 };
 }
+
+/** La gomma fine toglie pochi pixel attorno alla punta (a schermo, a qualunque ingrandimento). */
+const GOMMA_FINE_PX = 7;
+/** Quanto vicino all'ultimo vertice bisogna toccare per chiudere una spezzata (px a schermo). */
+const CHIUSURA_PX = 16;
 
 const NESSUN_SEGNO: Tratto[] = [];
 
@@ -88,11 +103,8 @@ const LASER_MS = 900;
  *   con due dita, apre i comandi con un tocco al centro. Disegna solo se lo si
  *   chiede, e mai mentre la penna è in uso: il palmo appoggiato non lascia segni.
  */
-export default function Presentazione({ specchio = false }: { specchio?: boolean }) {
-  const { id: idRotta = '' } = useParams();
-  // Lo specchio non sceglie il documento: segue quello aperto sull'iPad.
-  const [idSpecchio, setIdSpecchio] = useState<string | null>(null);
-  const id = specchio ? (idSpecchio ?? '') : idRotta;
+export default function Presentazione() {
+  const { id = '' } = useParams();
   const vai = useNavigate();
   const { utente, aggiornaImpostazioni } = useSessione();
   const imp = utente!.impostazioni;
@@ -120,64 +132,33 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
   const [strumento, setStrumento] = useState<Strumento>(iniziali.strumento);
   const [colore, setColore] = useState(iniziali.colore);
   const [spessore, setSpessore] = useState(iniziali.spessore);
+  const [preferiti, setPreferiti] = useState<Strumento[]>(iniziali.preferiti);
   useEffect(() => {
     try {
-      localStorage.setItem(PREFERENZE, JSON.stringify({ strumento, colore, spessore }));
+      localStorage.setItem(PREFERENZE, JSON.stringify({ strumento, colore, spessore, preferiti }));
     } catch {
       /* niente */
     }
-  }, [strumento, colore, spessore]);
+  }, [strumento, colore, spessore, preferiti]);
 
   const [vista, setVista] = useState<Vista>({ scala: 1, x: 0, y: 0 });
   const [nitidezza, setNitidezza] = useState(1);
-  const [inCorso, setInCorso] = useState<Tratto | null>(null);
+  /**
+   * Il segno in costruzione: per gli strumenti a tratto i punti sotto la
+   * punta, per quelli a tocchi i vertici già fissati, per quelli a due
+   * estremi il primo. `cursore` è il punto ancora sotto la punta (da drAwQ):
+   * l'anteprima mostra entrambi, il salvataggio solo i fissati.
+   */
+  const [inCorso, setInCorso] = useState<Costruzione | null>(null);
+  const [cursore, setCursore] = useState<PuntoSegno | null>(null);
+  const [lettura, setLettura] = useState<{ etichetta: string; valore: string; k: Costruzione | null } | null>(null);
+  const [notaAperta, setNotaAperta] = useState<PuntoSegno | null>(null);
   const [laser, setLaser] = useState<{ x: number; y: number; t: number }[]>([]);
   const [comandi, setComandi] = useState(false);
 
-  // --- Diretta: l'iPad trasmette, lo specchio (il PC del proiettore) copia ---
+  // --- Diretta verso il proiettore (/specchio) ---------------------------------
 
-  const remoto = useRef<Extract<MessaggioDiretta, { tipo: 'stato' }> | null>(null);
-  const [vistaRemota, setVistaRemota] = useState<Vista>({ scala: 1, x: 0, y: 0 });
-  const [inCorsoRemoto, setInCorsoRemoto] = useState<Tratto | null>(null);
-  const timerRemoto = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const diretta = useDiretta(specchio ? 'specchio' : 'presentatore', (m) => {
-    if (!specchio) return;
-    switch (m.tipo) {
-      case 'stato':
-        remoto.current = m;
-        setIdSpecchio(m.documento);
-        setPagina(m.pagina);
-        setLavagna(m.lavagna ?? null);
-        setMostraSegni(m.mostraSegni);
-        setVistaRemota(m.vista);
-        break;
-      case 'segni':
-        if (m.documento !== remoto.current?.documento) return;
-        setAnnotazioni((a) => ({ ...a, [m.pagina]: m.tratti }));
-        setInCorsoRemoto((t) => (t && m.tratti.some((x) => x.id === t.id) ? null : t));
-        break;
-      case 'tratto-inizio':
-        clearTimeout(timerRemoto.current);
-        setInCorsoRemoto(m.tratto);
-        break;
-      case 'tratto-punti':
-        setInCorsoRemoto((t) => (t && t.id === m.id ? { ...t, p: m.sostituisci ? m.punti : [...t.p, ...m.punti] } : t));
-        break;
-      case 'tratto-fine':
-        // Di solito lo toglie l'arrivo dei segni salvati; questo è il ripiego
-        // per un tratto scartato (una linea troppo corta, un pizzico).
-        timerRemoto.current = setTimeout(() => setInCorsoRemoto((t) => (t?.id === m.id ? null : t)), 600);
-        break;
-      case 'laser': {
-        const t = performance.now();
-        setLaser((l) => [...l, ...m.punti.map(([x, y]) => ({ x, y, t }))]);
-        break;
-      }
-    }
-  });
-  const trasmetti = (m: MessaggioDiretta) => {
-    if (!specchio && diretta.specchi > 0) diretta.invia(m);
-  };
+  const diretta = useDiretta('presentatore', () => undefined);
 
   const barra = useRef<HTMLDivElement>(null);
   const foglio = useRef<HTMLDivElement>(null);
@@ -206,11 +187,8 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
         if (annullato) return void p.destroy();
         setAnnotazioni(Object.fromEntries(Object.entries(a).map(([k, v]) => [Number(k), v])));
         setPdf(p);
-        const iniziale = specchio ? (remoto.current?.pagina ?? 1) : d.ultima_pagina;
-        setPagina(Math.min(Math.max(1, iniziale), p.numPages));
-        if (!specchio) {
-          void patch(`/api/documenti/${id}`, { aperto: true, ...(d.pagine !== p.numPages ? { pagine: p.numPages } : {}) });
-        }
+        setPagina(Math.min(Math.max(1, d.ultima_pagina), p.numPages));
+        void patch(`/api/documenti/${id}`, { aperto: true, ...(d.pagine !== p.numPages ? { pagine: p.numPages } : {}) });
       } catch (err) {
         if (!annullato) setErrore((err as Error).message);
       }
@@ -219,7 +197,7 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
       annullato = true;
       void caricato?.destroy();
     };
-  }, [id, specchio]);
+  }, [id]);
 
   useEffect(() => {
     if (!pdf) return;
@@ -254,34 +232,42 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
     return { w: Math.floor(dimVista.w * k), h: Math.floor(dimVista.h * k) };
   }, [dimVista, schermo]);
   const altezzaVB = dimVista ? (LARGHEZZA * dimVista.h) / dimVista.w : LARGHEZZA;
-
-  const vistaVisibile: Vista =
-    specchio && box ? { scala: vistaRemota.scala, x: vistaRemota.x * box.w, y: vistaRemota.y * box.h } : vista;
+  const piano: Piano = { w: LARGHEZZA, h: altezzaVB };
 
   // Ingranditi, la pagina si ridisegna più nitida quando il gesto si ferma.
   useEffect(() => {
-    const t = setTimeout(() => setNitidezza(Math.min(4, Math.max(1, Math.round(vistaVisibile.scala * 2) / 2))), 250);
+    const t = setTimeout(() => setNitidezza(Math.min(4, Math.max(1, Math.round(vista.scala * 2) / 2))), 250);
     return () => clearTimeout(t);
-  }, [vistaVisibile.scala]);
+  }, [vista.scala]);
 
   // Il presentatore manda lo stato a ogni cambio, e i segni della pagina
   // quando cambiano o quando si collega un nuovo specchio.
   useEffect(() => {
-    if (specchio || !pdf || !box || !diretta.collegato) return;
-    diretta.invia({
-      tipo: 'stato',
-      documento: id,
-      pagina,
-      lavagna,
-      mostraSegni,
-      vista: { scala: vista.scala, x: vista.x / box.w, y: vista.y / box.h },
+    if (!pdf || !box || !diretta.collegato) return;
+    // La parte di pagina inquadrata (come la lavagna di drAwQ): lo specchio la
+    // adatta al suo schermo, con proporzioni diverse si vede un po' di più ai lati.
+    const id_ = requestAnimationFrame(() => {
+      const w = box.w * vista.scala;
+      const h = box.h * vista.scala;
+      const sx = schermo.w / 2 + vista.x - w / 2;
+      const sy = schermo.h / 2 + vista.y - h / 2;
+      const t = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 1000) / 1000;
+      diretta.invia({
+        tipo: 'stato',
+        documento: id,
+        pagina,
+        lavagna,
+        mostraSegni,
+        riquadro: [t(-sx / w), t(-sy / h), t((schermo.w - sx) / w), t((schermo.h - sy) / h)],
+      });
     });
-  }, [specchio, pdf, box, diretta.collegato, id, pagina, lavagna, mostraSegni, vista]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => cancelAnimationFrame(id_);
+  }, [pdf, box, diretta.collegato, id, pagina, lavagna, mostraSegni, vista, schermo]); // eslint-disable-line react-hooks/exhaustive-deps
   const segniPagina = annotazioni[chiave];
   useEffect(() => {
-    if (specchio || !pdf || !diretta.collegato || diretta.specchi === 0) return;
+    if (!pdf || !diretta.collegato || diretta.specchi === 0) return;
     diretta.invia({ tipo: 'segni', documento: id, pagina: chiave, tratti: segniPagina ?? [] });
-  }, [specchio, pdf, diretta.collegato, diretta.specchi, id, chiave, segniPagina]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pdf, diretta.collegato, diretta.specchi, id, chiave, segniPagina]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Lo schermo non si spegne durante la lezione.
   useEffect(() => {
@@ -422,14 +408,13 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
   );
 
   useEffect(() => {
-    if (!pdf || specchio) return;
+    if (!pdf) return;
     const t = setTimeout(() => void patch(`/api/documenti/${id}`, { ultima_pagina: pagina }).catch(() => undefined), 1500);
     return () => clearTimeout(t);
-  }, [pagina, pdf, id, specchio]);
+  }, [pagina, pdf, id]);
 
   useEffect(() => {
     const tasto = (e: KeyboardEvent) => {
-      if (specchio) return;
       if ((e.target as HTMLElement)?.closest?.('input,textarea')) return;
       if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(e.key)) {
         e.preventDefault();
@@ -439,7 +424,14 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
         naviga(-1);
       } else if (e.key === 'l' || e.key === 'L') alternaLavagna();
       // Esc: se il browser è a schermo intero lo chiude lui; altrimenti si esce dalla presentazione.
-      else if (e.key === 'Escape' && !inSchermoIntero()) void esci();
+      else if (e.key === 'Escape') {
+        // Prima si abbandona la figura a metà; poi, fuori dallo schermo intero, si esce.
+        if (inCorso || lettura) {
+          setInCorso(null);
+          setCursore(null);
+          setLettura(null);
+        } else if (!inSchermoIntero()) void esci();
+      }
       else if (e.key === 'Home' && !lavagna) vaiA(1);
       else if (e.key === 'End' && pdf && !lavagna) vaiA(pdf.numPages);
       else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
@@ -477,10 +469,10 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
 
   const avviataAuto = useRef(false);
   useEffect(() => {
-    if (specchio || !pdf || avviataAuto.current || !imp.registrazione.automatica || !registrazioneSupportata()) return;
+    if (!pdf || avviataAuto.current || !imp.registrazione.automatica || !registrazioneSupportata()) return;
     avviataAuto.current = true;
     void avviaRegistrazione();
-  }, [specchio, pdf, imp.registrazione.automatica, avviaRegistrazione]);
+  }, [pdf, imp.registrazione.automatica, avviaRegistrazione]);
 
   useEffect(() => () => void registratore.current?.ferma().catch(() => undefined), []);
 
@@ -519,13 +511,12 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
 
   // Col mouse (PC, portatile): avvicinarsi al bordo in alto o in basso mostra i comandi.
   useEffect(() => {
-    if (specchio) return;
     const muovi = (e: PointerEvent) => {
       if (e.pointerType === 'mouse' && e.buttons === 0 && (e.clientY < 70 || e.clientY > window.innerHeight - 70)) mostraComandi();
     };
     window.addEventListener('pointermove', muovi);
     return () => window.removeEventListener('pointermove', muovi);
-  }, [specchio, mostraComandi]);
+  }, [mostraComandi]);
 
   /**
    * Le prime volte, un suggerimento su come uscire: i comandi sono nascosti
@@ -533,7 +524,7 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
    */
   const [suggerimento, setSuggerimento] = useState(false);
   useEffect(() => {
-    if (specchio || !pdf) return;
+    if (!pdf) return;
     let volte = 0;
     try {
       volte = Number(localStorage.getItem('aqf.suggerimento-uscita') ?? 0);
@@ -545,7 +536,7 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
     setSuggerimento(true);
     const t = setTimeout(() => setSuggerimento(false), 7000);
     return () => clearTimeout(t);
-  }, [specchio, pdf]);
+  }, [pdf]);
 
   // --- Puntatori -------------------------------------------------------------
 
@@ -559,7 +550,8 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
   const ultimaPenna = useRef(0);
   const pennaInTratto = useRef(false);
   const attivo = useRef<number | null>(null);
-  const tratto = useRef<Tratto | null>(null);
+  /** Il segno in corso, sempre aggiornato: fra due eventi React non ha ancora ridisegnato. */
+  const tratto = useRef<Costruzione | null>(null);
   const tocchi = useRef(new Map<number, { x: number; y: number }>());
   const pizzico = useRef<{ distanza: number; centro: { x: number; y: number }; vista: Vista; avviato?: boolean; prudente?: boolean } | null>(null);
   const trascina = useRef<{ id: number; x0: number; y0: number; t0: number; vista: Vista; mosso: boolean; prudente?: boolean } | null>(null);
@@ -575,18 +567,153 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
     return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, pressione];
   };
 
-  const cancellaVicino = (p: Punto) => {
-    const segni = ultimeAnnotazioni.current[chiave] ?? [];
+  /** Il raggio della gomma in unità del viewBox, costante a schermo a qualunque ingrandimento. */
+  const raggioSchermo = (px: number): number => {
     const r = foglio.current!.getBoundingClientRect();
-    // ~14 px sullo schermo, qualunque sia l'ingrandimento.
-    const raggio = (14 / r.width) * LARGHEZZA;
+    return (px / r.width) * LARGHEZZA;
+  };
+
+  const cancellaVicino = (p: PuntoSegno) => {
+    const segni = ultimeAnnotazioni.current[chiave] ?? [];
+    const raggio = raggioSchermo(14);
     const restano = segni.filter((t) => !tocca(t, p[0] * LARGHEZZA, p[1] * altezzaVB, raggio, altezzaVB));
-    if (restano.length !== segni.length) cambiaSegni(chiave, restano);
+    if (restano.length !== segni.length) {
+      ultimeAnnotazioni.current = { ...ultimeAnnotazioni.current, [chiave]: restano };
+      cambiaSegni(chiave, restano);
+    }
+  };
+
+  /**
+   * La gomma fine lungo il gesto (da drAwQ). Gli eventi arrivano a salti: fra
+   * l'ultima posizione e questa si passa a piccoli passi, o resterebbero dei
+   * ponti nel tratto. I segni si leggono dal riferimento: fra due eventi
+   * ravvicinati React non ha ancora ridisegnato.
+   */
+  const ultimaGomma = useRef<PuntoSegno | null>(null);
+  const cancellaFine = (p: PuntoSegno) => {
+    const raggio = raggioSchermo(GOMMA_FINE_PX);
+    const da = ultimaGomma.current ?? p;
+    ultimaGomma.current = p;
+    const [x0, y0, x1, y1] = [da[0] * LARGHEZZA, da[1] * altezzaVB, p[0] * LARGHEZZA, p[1] * altezzaVB];
+    const passi = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / (raggio / 2)));
+    let segni = ultimeAnnotazioni.current[chiave] ?? [];
+    let cambiati = false;
+    for (let k = 1; k <= passi; k++) {
+      const qx = x0 + ((x1 - x0) * k) / passi;
+      const qy = y0 + ((y1 - y0) * k) / passi;
+      const dopo: Tratto[] = [];
+      for (const t of segni) {
+        const r = cancellaPezzo(t, qx, qy, raggio, altezzaVB);
+        if (r === null) dopo.push(t);
+        else {
+          cambiati = true;
+          dopo.push(...r);
+        }
+      }
+      segni = dopo;
+    }
+    if (!cambiati) return;
+    ultimeAnnotazioni.current = { ...ultimeAnnotazioni.current, [chiave]: segni };
+    cambiaSegni(chiave, segni);
+  };
+
+  /** Un segno nuovo sulla pagina (o sul foglio della lavagna) corrente. */
+  const aggiungi = (t: Omit<Tratto, 'id'>) => {
+    if (!mostraSegni) setMostraSegni(true);
+    const nuovi = [...(ultimeAnnotazioni.current[chiave] ?? []), { ...t, id: nuovoId() }];
+    ultimeAnnotazioni.current = { ...ultimeAnnotazioni.current, [chiave]: nuovi };
+    cambiaSegni(chiave, nuovi);
+  };
+
+  /**
+   * La figura è decisa: si legge il valore (angoli, inclinazioni) e, se lo
+   * strumento lascia il segno, si salva la spezzata campionata.
+   */
+  const concludi = (vertici: PuntoSegno[]) => {
+    const due = vertici.map((q) => [q[0], q[1]] as [number, number]);
+    const l = letturaFigura(strumento, due, piano);
+    const effimero = SCHEDA_STRUMENTI[strumento].effimero === true;
+    setLettura(l ? { ...l, k: effimero ? { s: strumento, c: '#3d3d3a', w: 2, p: vertici } : null } : null);
+    if (!effimero) {
+      const campionati = strumento === 'polilinea' ? due : campionaFigura(strumento, due, piano);
+      if (campionati && campionati.length > 1) aggiungi({ s: strumento as Tratto['s'], c: colore, w: spessore, p: campionati });
+    }
+    setInCorso(null);
+    setCursore(null);
+  };
+
+  /**
+   * Un tratto di penna interrotto da Safari, in attesa di sapere se riprende
+   * (da drAwQ). Sui tratti lunghi Safari a volte annulla il puntatore e subito
+   * dopo ne apre uno nuovo senza che la punta si sia alzata: il tratto
+   * interrotto aspetta 150 ms, e se la penna riappoggia entro 12 px si ricuce.
+   */
+  const sospeso = useRef<{ punti: [number, number, number][]; x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const ultimoSchermo = useRef<{ x: number; y: number } | null>(null);
+  const salvaTratto = (punti: [number, number, number][], k: Costruzione) => {
+    if (punti.length > 1) aggiungi({ s: k.s as Tratto['s'], c: k.c, w: k.w, p: semplifica(punti, 0.0003 / vista.scala) });
+  };
+  const chiudiSospeso = () => {
+    const sp = sospeso.current;
+    if (!sp) return;
+    clearTimeout(sp.timer);
+    sospeso.current = null;
+    if (tratto.current) salvaTratto(sp.punti, tratto.current);
+    tratto.current = null;
+    setInCorso(null);
+  };
+
+  /**
+   * Tre tocchi rapidi della punta nello stesso punto: ingrandisce lì, e da
+   * ingranditi torna alla pagina intera (da drAwQ). I tocchi precedenti sono
+   * già passati dallo strumento, quindi al terzo si rimette tutto com'era.
+   */
+  const toccoPenna = useRef<{ t: number; x: number; y: number; mosso: boolean; segni: Tratto[] } | null>(null);
+  const tocchiPrecedenti = useRef<{ t: number; x: number; y: number; segni: Tratto[] }[]>([]);
+  const triploTocco = (e: EventoPuntatore<HTMLDivElement>): boolean => {
+    const tocco = toccoPenna.current;
+    toccoPenna.current = null;
+    if (!tocco || tocco.mosso || e.pointerType !== 'pen' || Date.now() - tocco.t > 300) {
+      tocchiPrecedenti.current = [];
+      return false;
+    }
+    const serie = tocchiPrecedenti.current;
+    const ultimo = serie[serie.length - 1];
+    const questo = { t: Date.now(), x: e.clientX, y: e.clientY, segni: tocco.segni };
+    if (!ultimo || Date.now() - ultimo.t > 400 || Math.hypot(e.clientX - ultimo.x, e.clientY - ultimo.y) > 40) {
+      tocchiPrecedenti.current = [questo];
+      return false;
+    }
+    serie.push(questo);
+    if (serie.length < 3) return false;
+    const primo = serie[0]!;
+    tocchiPrecedenti.current = [];
+    attivo.current = null;
+    tratto.current = null;
+    if ((ultimeAnnotazioni.current[chiave] ?? NESSUN_SEGNO) !== primo.segni) {
+      ultimeAnnotazioni.current = { ...ultimeAnnotazioni.current, [chiave]: primo.segni };
+      cambiaSegni(chiave, primo.segni);
+    }
+    setInCorso(null);
+    setCursore(null);
+    setLettura(null);
+    if (vista.scala > 1.05) setVista({ scala: 1, x: 0, y: 0 });
+    else {
+      // Ingrandisce 2,5× tenendo fermo il punto sotto la punta.
+      const scala = 2.5;
+      const cx = e.clientX - schermo.w / 2;
+      const cy = e.clientY - schermo.h / 2;
+      setVista((v) => ({ scala, x: cx - (cx - v.x) * (scala / v.scala), y: cy - (cy - v.y) * (scala / v.scala) }));
+    }
+    return true;
   };
 
   const iniziaDisegno = (e: EventoPuntatore<HTMLDivElement>) => {
     if (!foglio.current) return;
     e.preventDefault();
+    if (e.pointerType === 'pen') {
+      toccoPenna.current = { t: Date.now(), x: e.clientX, y: e.clientY, mosso: false, segni: ultimeAnnotazioni.current[chiave] ?? NESSUN_SEGNO };
+    }
     attivo.current = e.pointerId;
     pennaInTratto.current = e.pointerType === 'pen';
     clearTimeout(pressione.current?.timer);
@@ -599,11 +726,11 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
         timer: setTimeout(() => {
           if (attivo.current !== id) return;
           // La punta è rimasta ferma: non è un segno, è la richiesta degli strumenti.
-          if (tratto.current) trasmetti({ tipo: 'tratto-fine', id: tratto.current.id });
           tratto.current = null;
           attivo.current = null;
           pennaInTratto.current = false;
           setInCorso(null);
+          setCursore(null);
           pressione.current = null;
           penna.mostra();
         }, PRESSIONE_LUNGA_MS),
@@ -615,14 +742,58 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
       /* il tratto funziona anche senza cattura */
     }
     const p = coordinate(e);
+    const gesto = SCHEDA_STRUMENTI[strumento].gesto;
     if (strumento === 'gomma') return cancellaVicino(p);
+    if (strumento === 'gommaFine') {
+      ultimaGomma.current = null;
+      return cancellaFine(p);
+    }
     if (strumento === 'laser') {
-      trasmetti({ tipo: 'laser', punti: [[p[0], p[1]]] });
+      diretta.laser([p[0], p[1]]);
       return setLaser((l) => [...l, { x: p[0], y: p[1], t: performance.now() }]);
     }
-    if (!mostraSegni) setMostraSegni(true);
-    tratto.current = { id: nuovoId(), s: strumento, c: colore, w: spessore, p: [p] };
-    trasmetti({ tipo: 'tratto-inizio', pagina: chiave, tratto: tratto.current });
+    if (strumento === 'nota') {
+      attivo.current = null;
+      setLettura(null);
+      setNotaAperta([p[0], p[1]]);
+      return;
+    }
+    if (gesto === 'tocchi') {
+      // Un vertice per tocco; la spezzata si chiude tornando sull'ultimo vertice.
+      const fissati = inCorso?.s === strumento ? inCorso.p : [];
+      const ultimo = fissati[fissati.length - 1];
+      if (strumento === 'polilinea' && fissati.length >= 2 && ultimo) {
+        const r = foglio.current.getBoundingClientRect();
+        if (Math.hypot((ultimo[0] - p[0]) * r.width, (ultimo[1] - p[1]) * r.height) < CHIUSURA_PX) return concludi(fissati);
+      }
+      const vertici = [...fissati, [p[0], p[1]] as PuntoSegno];
+      setLettura(null);
+      setCursore([p[0], p[1]]);
+      const servono = SCHEDA_STRUMENTI[strumento].tocchi ?? 0;
+      if (servono && vertici.length >= servono) return concludi(vertici);
+      setInCorso({ s: strumento, c: colore, w: spessore, p: vertici });
+      return;
+    }
+    setLettura(null);
+    if (gesto === 'trascina') {
+      tratto.current = { s: strumento, c: colore, w: spessore, p: [[p[0], p[1]]] };
+      setInCorso(tratto.current);
+      setCursore([p[0], p[1]]);
+      return;
+    }
+    // A mano libera. Un tratto interrotto da Safari, se la penna riappoggia lì, si ricuce.
+    const ripreso = sospeso.current;
+    if (ripreso && e.pointerType === 'pen' && Math.hypot(e.clientX - ripreso.x, e.clientY - ripreso.y) < 12 && tratto.current) {
+      clearTimeout(ripreso.timer);
+      sospeso.current = null;
+      tratto.current = { ...tratto.current, p: [...ripreso.punti, p] };
+      ultimoSchermo.current = { x: e.clientX, y: e.clientY };
+      setInCorso(tratto.current);
+      return;
+    }
+    chiudiSospeso();
+    tratto.current = { s: strumento, c: colore, w: spessore, p: [p] };
+    ultimoSchermo.current = { x: e.clientX, y: e.clientY };
     setInCorso(tratto.current);
   };
 
@@ -657,10 +828,10 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
     if (tocchi.current.size === 2) {
       // Il secondo dito trasforma tutto in un pizzico: il tratto del primo si annulla.
       if (attivo.current !== null) {
-        if (tratto.current) trasmetti({ tipo: 'tratto-fine', id: tratto.current.id });
         attivo.current = null;
         tratto.current = null;
         setInCorso(null);
+        setCursore(null);
       }
       trascina.current = null;
       const [a, b] = [...tocchi.current.values()];
@@ -696,7 +867,7 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
   const superficie = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = superficie.current;
-    if (!el || specchio) return;
+    if (!el) return;
     const blocca = (e: Event) => {
       if (e.cancelable) e.preventDefault();
     };
@@ -709,12 +880,20 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
         el.removeEventListener(tipo, blocca);
       }
     };
-  }, [specchio, pdf]);
+  }, [pdf]);
 
   const muovi = (e: EventoPuntatore<HTMLDivElement>) => {
     if (e.pointerType === 'pen') {
       if (e.buttons !== 0) ultimaPenna.current = Date.now();
       else ultimoSorvolo.current = Date.now();
+      const tp = toccoPenna.current;
+      if (tp && Math.hypot(e.clientX - tp.x, e.clientY - tp.y) > 8) tp.mosso = true;
+    }
+    // Strumenti a tocchi: fra un vertice e l'altro l'anteprima segue la punta (anche in sorvolo) o il mouse.
+    if (e.pointerType !== 'touch' && SCHEDA_STRUMENTI[strumento].gesto === 'tocchi' && inCorso?.s === strumento && foglio.current) {
+      const q = coordinate(e);
+      setCursore([q[0], q[1]]);
+      return;
     }
     if (e.pointerType === 'touch' && tocchi.current.has(e.pointerId)) {
       tocchi.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -758,26 +937,34 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
     const nativi = typeof e.nativeEvent.getCoalescedEvents === 'function' ? e.nativeEvent.getCoalescedEvents() : [];
     const nuovi = (nativi.length > 0 ? nativi : [e]).map((n) => coordinate(n as PointerEvent));
     if (strumento === 'gomma') return nuovi.forEach(cancellaVicino);
+    if (strumento === 'gommaFine') return nuovi.forEach(cancellaFine);
     if (strumento === 'laser') {
       const t = performance.now();
-      trasmetti({ tipo: 'laser', punti: nuovi.map((p) => [p[0], p[1]]) });
+      const ultimo = nuovi[nuovi.length - 1]!;
+      diretta.laser([ultimo[0], ultimo[1]]);
       return setLaser((l) => [...l, ...nuovi.map((p) => ({ x: p[0], y: p[1], t }))]);
     }
     const tr = tratto.current;
     if (!tr) return;
-    const libero = tr.s === 'penna' || tr.s === 'evidenziatore';
-    tr.p = libero ? [...tr.p, ...nuovi] : [tr.p[0]!, nuovi[nuovi.length - 1]!];
-    trasmetti({ tipo: 'tratto-punti', id: tr.id, punti: libero ? nuovi : tr.p, sostituisci: !libero });
+    if (SCHEDA_STRUMENTI[tr.s].gesto === 'trascina') {
+      // Le figure a due estremi: il primo fermo, il secondo sotto la punta.
+      const q = nuovi[nuovi.length - 1]!;
+      setCursore([q[0], q[1]]);
+      return;
+    }
+    tratto.current = { ...tr, p: [...tr.p, ...nuovi] };
+    ultimoSchermo.current = { x: e.clientX, y: e.clientY };
     // Un disegno per fotogramma, non uno per evento: la Pencil ne manda fino a 240 al secondo.
     if (!fotogramma.current) {
       fotogramma.current = requestAnimationFrame(() => {
         fotogramma.current = 0;
-        if (tratto.current) setInCorso({ ...tratto.current });
+        if (tratto.current) setInCorso(tratto.current);
       });
     }
   };
 
   const su = (e: EventoPuntatore<HTMLDivElement>) => {
+    if (e.type === 'pointerup' && e.pointerType === 'pen' && triploTocco(e)) return;
     if (e.pointerType === 'touch') {
       const t = trascina.current;
       tocchi.current.delete(e.pointerId);
@@ -826,16 +1013,28 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
     pennaInTratto.current = false;
     if (e.pointerType === 'pen') ultimaPenna.current = Date.now();
     const tr = tratto.current;
+    // Gli strumenti a tocchi non finiscono quando si alza la punta, ma quando i vertici bastano.
+    if (!tr) return;
+    const gesto = SCHEDA_STRUMENTI[tr.s].gesto;
+    if (gesto === 'trascina') {
+      tratto.current = null;
+      const fine = e.type === 'pointerup' ? coordinate(e) : cursore;
+      if (fine) concludi([tr.p[0]!, [fine[0], fine[1]]]);
+      setInCorso(null);
+      setCursore(null);
+      return;
+    }
+    const punti = tr.p as [number, number, number][];
+    // Interrotto da Safari (non sollevato): si aspetta un attimo, può riprendere.
+    if (e.type !== 'pointerup' && e.pointerType === 'pen' && punti.length > 0) {
+      const dove = ultimoSchermo.current ?? { x: e.clientX, y: e.clientY };
+      sospeso.current = { punti, x: dove.x, y: dove.y, timer: setTimeout(chiudiSospeso, 150) };
+      return;
+    }
     tratto.current = null;
     setInCorso(null);
-    if (tr) trasmetti({ tipo: 'tratto-fine', id: tr.id });
-    if (!tr || e.type === 'pointercancel' && tr.p.length < 2) return;
-    const a = tr.p[0]!;
-    const b = tr.p[tr.p.length - 1]!;
-    const geometrico = tr.s !== 'penna' && tr.s !== 'evidenziatore';
-    if (geometrico && Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.004) return;
-    const finale: Tratto = { ...tr, p: geometrico ? [a, b] : semplifica(tr.p, 0.0004 / vista.scala) };
-    cambiaSegni(chiave, [...(ultimeAnnotazioni.current[chiave] ?? []), finale]);
+    if (e.type === 'pointerup') punti.push(coordinate(e));
+    salvaTratto(punti, tr);
   };
 
   const rotella = (e: React.WheelEvent) => {
@@ -862,6 +1061,31 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
 
   const segni = annotazioni[chiave] ?? NESSUN_SEGNO;
   const s = storia.current[chiave];
+
+  /** I vertici fissati più quello sotto la punta: è quello che si vede (e che va allo specchio). */
+  const anteprima: Costruzione | null = inCorso
+    ? SCHEDA_STRUMENTI[inCorso.s].gesto === 'tratto' || !cursore
+      ? inCorso
+      : { ...inCorso, p: [...(SCHEDA_STRUMENTI[inCorso.s].gesto === 'trascina' ? inCorso.p.slice(0, 1) : inCorso.p), cursore] }
+    : null;
+  const vivo = anteprima && anteprima.p.length > 1 ? letturaFigura(anteprima.s, anteprima.p.map((q) => [q[0], q[1]] as [number, number]), piano) : null;
+  const pastiglia = vivo ?? lettura;
+
+  // Il segno ancora sotto la penna, allo specchio: la classe lo vede nascere.
+  const firmaAnteprima = anteprima ? `${anteprima.s}|${anteprima.p.length}|${anteprima.p[anteprima.p.length - 1]!.join(',')}` : '';
+  useEffect(() => {
+    diretta.tratto(anteprima && !SCHEDA_STRUMENTI[anteprima.s].effimero ? anteprima : null);
+  }, [firmaAnteprima]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Il laser della Pencil in sorvolo, dalla posizione sullo schermo a quella sulla pagina. */
+  const laserSorvolo = (x: number | null, y: number | null) => {
+    const r = foglio.current?.getBoundingClientRect();
+    if (x === null || y === null || !r || r.width < 2) return diretta.laser(null);
+    const u = (x - r.left) / r.width;
+    const v = (y - r.top) / r.height;
+    if (u < 0 || u > 1 || v < 0 || v > 1) return diretta.laser(null);
+    diretta.laser([u, v]);
+  };
 
   if (errore) {
     return (
@@ -895,12 +1119,12 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
       {/* La superficie che riceve penna, mouse e dita. */}
       <div
         ref={superficie}
-        style={{ position: 'absolute', inset: 0, cursor: specchio ? 'default' : strumento === 'laser' ? 'none' : 'crosshair' }}
-        onPointerDown={specchio ? undefined : giu}
-        onPointerMove={specchio ? undefined : muovi}
-        onPointerUp={specchio ? undefined : su}
-        onPointerCancel={specchio ? undefined : su}
-        onWheel={specchio ? undefined : rotella}
+        style={{ position: 'absolute', inset: 0, cursor: strumento === 'laser' ? 'none' : strumento === 'gomma' || strumento === 'gommaFine' ? 'cell' : 'crosshair' }}
+        onPointerDown={giu}
+        onPointerMove={muovi}
+        onPointerUp={su}
+        onPointerCancel={su}
+        onWheel={rotella}
       >
         {pdf && box && (
           <div
@@ -910,8 +1134,7 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
               top: '50%',
               width: box.w,
               height: box.h,
-              transform: `translate(-50%, -50%) translate(${vistaVisibile.x}px, ${vistaVisibile.y}px) scale(${vistaVisibile.scala})`,
-              transition: specchio ? 'transform .08s linear' : undefined,
+              transform: `translate(-50%, -50%) translate(${vista.x}px, ${vista.y}px) scale(${vista.scala})`,
               transformOrigin: 'center center',
               boxShadow: '0 0 40px rgba(0,0,0,.5)',
             }}
@@ -928,8 +1151,8 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
                 style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible' }}
               >
                 {(mostraSegni || lavagna) && <SegniSalvati segni={segni} altezza={altezzaVB} />}
-                {inCorso && <TrattoSvg t={inCorso} altezza={altezzaVB} finito={false} />}
-                {inCorsoRemoto && <TrattoSvg t={inCorsoRemoto} altezza={altezzaVB} finito={false} />}
+                {lettura?.k && !anteprima && <g opacity={0.5}><FormaInCorso k={lettura.k} altezza={altezzaVB} /></g>}
+                {anteprima && <FormaInCorso k={anteprima} altezza={altezzaVB} />}
                 {laser.length > 0 && (
                   <g>
                     <polyline
@@ -957,18 +1180,52 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
         )}
         {!pdf && (
           <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#aaa', padding: 24, textAlign: 'center' }}>
-            {specchio && !id
-              ? diretta.collegato
-                ? 'Specchio pronto. Apri una presentazione sull’iPad: comparirà qui.'
-                : 'Collegamento al Raspberry…'
-              : `Carico ${doc?.titolo ?? 'il documento'}…`}
+            {`Carico ${doc?.titolo ?? 'il documento'}…`}
           </div>
         )}
       </div>
 
-      {specchio && <ComandiSpecchio collegato={diretta.collegato} presentatori={diretta.presentatori} titolo={doc?.titolo} onEsci={() => (esciSchermoIntero(), vai('/'))} />}
-      {!specchio && (
-      <>
+      {/* La Pencil che sorvola indica con un laser, senza segnare (e lo specchio lo mostra). */}
+      <LaserSorvolo bersaglio={superficie} onPunto={laserSorvolo} />
+
+      {/* Spezzata aperta: il paracadute per chiuderla, solo mentre serve. */}
+      {strumento === 'polilinea' && inCorso?.s === 'polilinea' && inCorso.p.length >= 2 && (
+        <button
+          type="button"
+          data-resta-aperta
+          onClick={() => concludi(inCorso.p)}
+          style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', bottom: 72, zIndex: 8, font: '700 12px var(--font)', letterSpacing: '.06em', padding: '10px 18px', borderRadius: 999, border: 'none', background: '#e3ab2f', color: '#1c1c1a', cursor: 'pointer', boxShadow: '0 8px 30px rgba(0,0,0,.4)' }}
+        >
+          CHIUDI LA SPEZZATA
+        </button>
+      )}
+
+      {/* Il valore letto (angoli, inclinazioni): come la riga di stato di un CAD, sulla pagina non resta. */}
+      {pastiglia && (
+        <div
+          role="status"
+          style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', top: 'max(12px, env(safe-area-inset-top))', zIndex: 8, display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderRadius: 999, background: 'rgba(28,28,26,.82)', color: '#fff' }}
+        >
+          <span style={{ font: '400 11px var(--font)', letterSpacing: '.08em', opacity: 0.7 }}>{pastiglia.etichetta}</span>
+          <span style={{ font: '700 17px ui-monospace, monospace' }}>{pastiglia.valore}</span>
+          {!vivo && (
+            <button type="button" data-resta-aperta onClick={() => setLettura(null)} aria-label="Chiudi la lettura" style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,.65)', font: '400 18px/1 var(--font)', cursor: 'pointer', padding: 0 }}>
+              ×
+            </button>
+          )}
+        </div>
+      )}
+
+      {notaAperta && (
+        <ComponiNota
+          colore={colore}
+          onAnnulla={() => setNotaAperta(null)}
+          onConferma={(testo) => {
+            aggiungi({ s: 'nota', c: colore, w: spessore, p: [notaAperta], t: testo });
+            setNotaAperta(null);
+          }}
+        />
+      )}
 
       {/* Barra degli strumenti: compare avvicinando la penna (o il mouse) al bordo sinistro. */}
       <div
@@ -992,10 +1249,19 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
           strumento={strumento}
           colore={colore}
           spessore={spessore}
-          onStrumento={setStrumento}
+          preferiti={preferiti}
+          onPreferiti={setPreferiti}
+          pennaCapace={penna.capace}
+          onStrumento={(nuovo) => {
+            setStrumento(nuovo);
+            // Cambiare strumento abbandona la figura a metà e chiude la lettura.
+            setInCorso(null);
+            setCursore(null);
+            setLettura(null);
+          }}
           onColore={(c) => {
             setColore(c);
-            if (strumento === 'gomma' || strumento === 'laser') setStrumento('penna');
+            if (strumento === 'gomma' || strumento === 'gommaFine' || strumento === 'laser' || strumento === 'angolo') setStrumento('penna');
           }}
           onSpessore={setSpessore}
           onAnnulla={annulla}
@@ -1017,7 +1283,7 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
           o tenendo la punta ferma sul vetro per mezzo secondo, su qualunque iPad. */}
 
       {/* L'uscita sempre a portata: due tocchi, perché un palmo appoggiato nell'angolo non chiuda la lezione. */}
-      {!comandi && <UscitaRapida onEsci={() => void esci()} />}
+      {!comandi && !barraVisibile && <UscitaRapida onEsci={() => void esci()} />}
 
       {/* Comandi: compaiono toccando il centro con un dito, spariscono da soli. */}
       <div
@@ -1233,135 +1499,42 @@ export default function Presentazione({ specchio = false }: { specchio?: boolean
           }}
         />
       )}
-      </>
-      )}
     </div>
   );
 }
 
-/**
- * I comandi dello specchio: compaiono muovendo il mouse sul PC del proiettore
- * e spariscono da soli. Sul proiettore, in lezione, c'è solo la pagina.
- */
-function ComandiSpecchio({
-  collegato,
-  presentatori,
-  titolo,
-  onEsci,
-}: {
-  collegato: boolean;
-  presentatori: number;
-  titolo?: string;
-  onEsci: () => void;
-}) {
-  const [visibili, setVisibili] = useState(true);
-  const schermo = useSchermoIntero({ ancheIos: true });
-  useEffect(() => {
-    let t = setTimeout(() => setVisibili(false), 4000);
-    const muovi = () => {
-      setVisibili(true);
-      clearTimeout(t);
-      t = setTimeout(() => setVisibili(false), 3000);
-    };
-    const tasto = (e: KeyboardEvent) => {
-      if (e.key === 'f' || e.key === 'F') schermo.alterna();
-    };
-    window.addEventListener('pointermove', muovi);
-    window.addEventListener('pointerdown', muovi);
-    window.addEventListener('keydown', tasto);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener('pointermove', muovi);
-      window.removeEventListener('pointerdown', muovi);
-      window.removeEventListener('keydown', tasto);
-    };
-  }, [schermo.alterna]); // eslint-disable-line react-hooks/exhaustive-deps
-  const stato = !collegato ? '🔴 Non collegato, riprovo…' : presentatori > 0 ? '🟢 Segue l’iPad' : '🟡 In attesa dell’iPad';
+/** La nota: un testo da tastiera, ancorato al punto toccato (da drAwQ). */
+function ComponiNota({ colore, onConferma, onAnnulla }: { colore: string; onConferma: (testo: string) => void; onAnnulla: () => void }) {
+  const [testo, setTesto] = useState('');
   return (
-    <>
-      <div
-        style={{
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          top: 0,
-          zIndex: 7,
-          padding: '12px 14px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          background: 'linear-gradient(rgba(0,0,0,.75), rgba(0,0,0,0))',
-          color: '#fff',
-          opacity: visibili ? 1 : 0,
-          transition: 'opacity .3s ease',
-          pointerEvents: visibili ? 'auto' : 'none',
-          cursor: 'default',
-        }}
-      >
-        <BottoneComando onClick={onEsci} titolo="Chiudi lo specchio">
-          ✕
-        </BottoneComando>
-        <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          <strong>📽 Specchio</strong> · {stato}
-          {titolo ? ` · ${titolo}` : ''}
+    <div
+      data-resta-aperta
+      style={{ position: 'absolute', inset: 0, zIndex: 30, background: 'rgba(28,28,26,.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
+      onPointerDown={(e) => e.target === e.currentTarget && onAnnulla()}
+    >
+      <div className="scheda" style={{ padding: 16, width: 360, maxWidth: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <strong style={{ color: colore }}>Nota sulla pagina</strong>
+        <textarea
+          autoFocus
+          rows={3}
+          maxLength={300}
+          value={testo}
+          placeholder="Che cosa scrivere in questo punto…"
+          onChange={(e) => setTesto(e.currentTarget.value)}
+          style={{ border: '1.5px solid var(--bordo)', borderRadius: 10, padding: 10, font: '400 16px/1.5 var(--font)', resize: 'vertical', background: 'var(--superficie)', color: 'var(--testo)' }}
+        />
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button type="button" className="pulsante piccolo" onClick={onAnnulla}>
+            Annulla
+          </button>
+          <button type="button" className="pulsante piccolo primario" disabled={testo.trim().length === 0} onClick={() => onConferma(testo.trim())}>
+            Aggiungi
+          </button>
         </div>
-        {schermo.supportato && (
-          <BottoneComando onClick={schermo.alterna} titolo={schermo.attivo ? 'Esci dallo schermo intero (F)' : 'Schermo intero (F)'} largo>
-            {schermo.attivo ? '⤡ Finestra' : '⤢ Schermo intero'}
-          </BottoneComando>
-        )}
       </div>
-      {/* Il puntatore del mouse sparisce quando i comandi se ne vanno. */}
-      {!visibili && <style>{'body { cursor: none; }'}</style>}
-    </>
+    </div>
   );
 }
-
-
-/**
- * Un segno nell'SVG della pagina. È memorizzato: il contorno del tratto a mano
- * libera costa, e prima si ricalcolavano tutti i segni della pagina a ogni
- * movimento della punta (fino a 240 al secondo con la Pencil). Con una pagina
- * già annotata il tratto nuovo restava indietro e sembrava non prendere.
- */
-const TrattoSvg = memo(function TrattoSvg({ t, altezza, finito = true }: { t: Tratto; altezza: number; finito?: boolean }) {
-  const f = forma(t, altezza, finito);
-  const evid = t.s === 'evidenziatore';
-  const largo = t.w;
-  switch (f.tipo) {
-    case 'path':
-      return <path d={f.d} fill={t.c} opacity={evid ? 0.35 : 1} style={evid ? { mixBlendMode: 'multiply' } : undefined} />;
-    case 'linea': {
-      const ang = Math.atan2(f.y2 - f.y1, f.x2 - f.x1);
-      const l = Math.max(10, largo * 5);
-      return (
-        <g stroke={t.c} strokeWidth={largo} strokeLinecap="round" strokeLinejoin="round" fill="none">
-          <line x1={f.x1} y1={f.y1} x2={f.x2} y2={f.y2} />
-          {f.freccia && (
-            <polyline
-              points={`${f.x2 - l * Math.cos(ang - 0.45)},${f.y2 - l * Math.sin(ang - 0.45)} ${f.x2},${f.y2} ${f.x2 - l * Math.cos(ang + 0.45)},${f.y2 - l * Math.sin(ang + 0.45)}`}
-            />
-          )}
-        </g>
-      );
-    }
-    case 'rett':
-      return <rect x={f.x} y={f.y} width={f.w} height={f.h} stroke={t.c} strokeWidth={largo} fill="none" strokeLinejoin="round" />;
-    case 'ellisse':
-      return <ellipse cx={f.cx} cy={f.cy} rx={f.rx} ry={f.ry} stroke={t.c} strokeWidth={largo} fill="none" />;
-  }
-});
-
-/** I segni già salvati: si ridisegnano solo quando l'elenco cambia, non a ogni movimento della punta. */
-const SegniSalvati = memo(function SegniSalvati({ segni, altezza }: { segni: Tratto[]; altezza: number }) {
-  return (
-    <>
-      {segni.map((t) => (
-        <TrattoSvg key={t.id} t={t} altezza={altezza} />
-      ))}
-    </>
-  );
-});
 
 function UscitaRapida({ onEsci }: { onEsci: () => void }) {
   const [chiede, setChiede] = useState(false);

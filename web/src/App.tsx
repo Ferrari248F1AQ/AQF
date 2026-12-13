@@ -11,6 +11,7 @@ import { useSessione } from './sessione';
 
 // pdf.js pesa: si scarica solo quando si apre davvero un documento.
 const Presentazione = lazy(() => import('./presentazione/Presentazione'));
+const Specchio = lazy(() => import('./presentazione/Specchio'));
 
 export function App() {
   const { utente, caricata } = useSessione();
@@ -39,7 +40,7 @@ export function App() {
           path="/specchio"
           element={
             <Suspense fallback={<div style={{ position: 'fixed', inset: 0, background: '#111' }} />}>
-              <Presentazione specchio />
+              <Specchio />
             </Suspense>
           }
         />

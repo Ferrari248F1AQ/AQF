@@ -18,6 +18,8 @@ interface Stanza {
   presentatori: Set<WebSocket>;
   specchi: Set<WebSocket>;
   stato: string | null;
+  /** Gli ultimi segni della pagina in proiezione, per chi si collega dopo. */
+  segni: string | null;
 }
 
 const stanze = new Map<string, Stanza>();
@@ -25,7 +27,7 @@ const stanze = new Map<string, Stanza>();
 function stanza(utente: string): Stanza {
   let s = stanze.get(utente);
   if (!s) {
-    s = { presentatori: new Set(), specchi: new Set(), stato: null };
+    s = { presentatori: new Set(), specchi: new Set(), stato: null, segni: null };
     stanze.set(utente, s);
   }
   return s;
@@ -42,7 +44,7 @@ function annunciaPresenze(s: Stanza): void {
   for (const ws of [...s.presentatori, ...s.specchi]) invia(ws, m);
 }
 
-const TIPI_INOLTRATI = new Set(['stato', 'segni', 'tratto-inizio', 'tratto-punti', 'tratto-fine', 'laser']);
+const TIPI_INOLTRATI = new Set(['stato', 'segni', 'pezzo']);
 
 export async function rotteDiretta(app: FastifyInstance): Promise<void> {
   await app.register(websocket, { options: { maxPayload: 4 * 1024 * 1024 } });
@@ -67,6 +69,7 @@ export async function rotteDiretta(app: FastifyInstance): Promise<void> {
       const specchio = req.query.ruolo === 'specchio';
       (specchio ? s.specchi : s.presentatori).add(socket);
       if (specchio && s.stato) invia(socket, s.stato);
+      if (specchio && s.segni) invia(socket, s.segni);
       annunciaPresenze(s);
 
       // Tiene viva la connessione attraverso il tunnel (che chiude le inattive).
@@ -83,6 +86,7 @@ export async function rotteDiretta(app: FastifyInstance): Promise<void> {
         }
         if (typeof tipo !== 'string' || !TIPI_INOLTRATI.has(tipo)) return;
         if (tipo === 'stato') s.stato = testo;
+        if (tipo === 'segni') s.segni = testo;
         for (const ws of s.specchi) invia(ws, testo);
       });
 

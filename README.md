@@ -13,28 +13,24 @@ Installazione: **[`deploy/README.md`](deploy/README.md)**.
 - **Presentazione a schermo intero**: la pagina e nient'altro. Si sfoglia con
   uno scorrimento del dito, toccando i bordi, con le frecce o un telecomando
   da presentazione; due dita ingrandiscono. Riprende dall'ultima pagina vista.
-- **Annotazioni** con Apple Pencil: penna sensibile alla pressione,
-  evidenziatore, linea, freccia, rettangolo, ellisse, laser, gomma, sei colori,
-  tre spessori, annulla/ripeti. Salvate per pagina sul Raspberry, vettoriali.
-  La barra compare **solo avvicinando la Pencil al bordo sinistro** e sparisce
-  tornando sul foglio (stessa logica di drAwQ); il palmo appoggiato non lascia segni.
-- **PDF con annotazioni**: dal menu «⋯» di un documento, «Scarica PDF con
-  annotazioni» dà il PDF con i segni incisi come vettori sulle pagine e i fogli
-  della lavagna in coda.
-- **Registrazione della voce** durante la presentazione, senza nulla a
-  schermo (a meno di chiedere un puntino nelle impostazioni). L'audio arriva al
-  Raspberry a blocchi di 5 secondi mentre si parla, con i segni di quando si
-  è cambiata pagina; si riascolta e scarica da **Registrazioni**.
+- **Annotazioni** con Apple Pencil, con gli strumenti di drAwQ: penna sensibile
+  alla pressione, evidenziatore, nota di testo, gomma e gomma fine (toglie solo
+  il pezzo sotto la punta), laser; segmento, freccia, spezzata, retta ai bordi,
+  rettangolo; compasso, arco per tre punti, ellisse; goniometro. In barra i
+  preferiti, nella console (⊞) tutti, con lo spillo per fissarli in barra.
+  La barra si apre col sorvolo della Pencil sul bordo sinistro o tenendo la punta
+  ferma mezzo secondo; tre tocchi rapidi della punta ingrandiscono lì. La Pencil
+  che sorvola fa da laser. Il palmo appoggiato non lascia segni né sposta il foglio.
 - **Lavagna bianca**: dal pulsante in cima alla barra degli strumenti (o dai
   comandi, o col tasto L) si passa a un foglio bianco, ci si disegna e con un
   altro tocco si torna alla slide dov'eri. Avanti/indietro scorrono i fogli
   della lavagna; dopo l'ultimo, se è stato usato, se ne apre uno nuovo. I fogli
   restano salvati con il documento e compaiono anche sullo specchio.
-- **Specchio per il proiettore**: sul PC dell'aula apri **📽 Specchio** dalla
-  libreria (stesso account) e segue l'iPad in tempo reale: documento, pagina,
-  ingrandimento, tratti mentre li disegni, laser. Si apre una volta sola e
-  segue anche il cambio di documento; sul proiettore non compare nessun
-  comando (muovi il mouse per vederli, F per lo schermo intero).
+- **Specchio per il proiettore**, senza condividere lo schermo: sul PC dell'aula
+  apri **📽 Specchio** dalla libreria (stesso account) e segue l'iPad in diretta
+  (come la lavagna di drAwQ): documento, pagina, inquadratura adattata allo
+  schermo, il tratto mentre nasce alla velocità della mano, il laser, la lavagna.
+  Si apre una volta e segue anche il cambio di documento. F per lo schermo intero.
 - **Cronometro della pausa**: minuti da quando si è in presentazione,
   quasi invisibili all'inizio, sempre più evidenti verso la soglia (45′ di
   default, modificabile dalle impostazioni o toccando il cronometro), rosso a

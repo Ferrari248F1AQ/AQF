@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { getStroke } from 'perfect-freehand';
-import { BlendMode, LineCapStyle, PDFDocument, rgb, type PDFPage } from 'pdf-lib';
+import { BlendMode, LineCapStyle, PDFDocument, rgb, StandardFonts, type PDFFont, type PDFPage } from 'pdf-lib';
 
 /**
  * Il PDF del documento con le annotazioni sopra, e in coda i fogli della lavagna.
@@ -12,13 +12,21 @@ import { BlendMode, LineCapStyle, PDFDocument, rgb, type PDFPage } from 'pdf-lib
  * la stessa forma che aveva sull'iPad.
  */
 
-type Punto = [number, number, number];
+/** x, y normalizzati e, per la mano libera, la pressione. */
+type Punto = [number, number] | [number, number, number];
+/**
+ * Un segno, come lo salva il visore (web/src/presentazione/tratti.ts). Le
+ * figure costruite (cerchio, arco, ellisse, spezzata, retta e i rettangoli
+ * nuovi) sono già spezzate campionate; rettangolo ed ellisse con due soli
+ * punti sono quelli salvati prima, con gli estremi.
+ */
 interface Tratto {
   id: string;
-  s: 'penna' | 'evidenziatore' | 'riga' | 'freccia' | 'rettangolo' | 'ellisse';
+  s: string;
   c: string;
   w: number;
   p: Punto[];
+  t?: string;
 }
 
 /** Larghezza di riferimento dei segni: x va da 0 a 1000 (vedi web/src/presentazione/tratti.ts). */
@@ -37,7 +45,8 @@ function contorno(t: Tratto, altezza: number): number[][] {
   const passo = Math.max(0.5, t.w / 3);
   const punti: number[][] = [];
   for (let i = 0; i < t.p.length; i++) {
-    const [x, y, pr] = t.p[i]!;
+    const [x, y] = t.p[i]!;
+    const pr = t.p[i]![2] ?? 0.5;
     const q = [x * LARGHEZZA, y * altezza, pr];
     const u = punti[punti.length - 1];
     if (!u || Math.hypot(q[0]! - u[0]!, q[1]! - u[1]!) >= passo) punti.push(q);
@@ -97,7 +106,12 @@ function altezzaVisore(page: PDFPage | null): number {
 /** drawSvgPath capovolge l'asse y: le coordinate PDF si passano con y negativa. */
 const f = (n: number) => n.toFixed(2);
 
-function disegna(page: PDFPage, tratti: Tratto[], sorgente: PDFPage | null): void {
+/** Il carattere standard del PDF sa scrivere solo l'alfabeto latino (WinAnsi). */
+function scrivibile(testo: string): string {
+  return testo.replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '?');
+}
+
+function disegna(page: PDFPage, tratti: Tratto[], sorgente: PDFPage | null, font: PDFFont): void {
   const altezza = altezzaVisore(sorgente);
   const { mappa, scala } = trasformazione(sorgente, altezza);
   const P = (x: number, y: number) => {
@@ -137,9 +151,19 @@ function disegna(page: PDFPage, tratti: Tratto[], sorgente: PDFPage | null): voi
         )}`;
       }
       page.drawSvgPath(d, linea);
-    } else if (t.s === 'rettangolo') {
+    } else if (t.s === 'nota') {
+      // Il testo accanto al punto, con il pallino dove era ancorato.
+      const corpo = 14 + t.w * 3;
+      const [ax, ay] = mappa(x1, y1);
+      page.drawCircle({ x: ax, y: ay, size: corpo * 0.22 * scala, color: c });
+      const righe = scrivibile(t.t ?? '').split('\n').slice(0, 8);
+      righe.forEach((r, i) => {
+        const [tx, ty] = mappa(x1 + corpo * 0.5, y1 - corpo * 0.35 + i * corpo * 1.2);
+        page.drawText(r, { x: tx, y: ty, size: corpo * scala, font, color: c });
+      });
+    } else if (t.s === 'rettangolo' && t.p.length === 2) {
       page.drawSvgPath(`M ${P(x1, y1)} L ${P(x2, y1)} L ${P(x2, y2)} L ${P(x1, y2)} Z`, linea);
-    } else if (t.s === 'ellisse') {
+    } else if (t.s === 'ellisse' && t.p.length === 2) {
       const [cx, cy, rx, ry] = [(x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2];
       let d = '';
       for (let i = 0; i <= 72; i++) {
@@ -147,6 +171,10 @@ function disegna(page: PDFPage, tratti: Tratto[], sorgente: PDFPage | null): voi
         d += `${i ? ' L' : 'M'} ${P(cx + rx * Math.cos(k), cy + ry * Math.sin(k))}`;
       }
       page.drawSvgPath(`${d} Z`, linea);
+    } else if (t.p.length >= 2) {
+      // Le figure costruite: già campionate, si disegnano come spezzate.
+      const d = t.p.map((q, i) => `${i ? 'L' : 'M'} ${P(q[0] * LARGHEZZA, q[1] * altezza)}`).join(' ');
+      page.drawSvgPath(d, { ...linea, borderLineCap: LineCapStyle.Round });
     }
   }
 }
@@ -157,11 +185,12 @@ export async function pdfAnnotato(
   titolo: string,
 ): Promise<Uint8Array> {
   const pdf = await PDFDocument.load(await readFile(file), { ignoreEncryption: true });
+  const font = await pdf.embedFont(StandardFonts.HelveticaBold);
   const pagine = pdf.getPages();
   for (const [n, tratti] of annotazioni) {
     if (n < 1 || n > pagine.length || !Array.isArray(tratti)) continue;
     const page = pagine[n - 1]!;
-    disegna(page, tratti as Tratto[], page);
+    disegna(page, tratti as Tratto[], page, font);
   }
   // I fogli della lavagna (pagine -1, -2…) in coda, in ordine.
   const fogli = [...annotazioni.keys()].filter((k) => k < 0).sort((a, b) => b - a);
@@ -170,7 +199,7 @@ export async function pdfAnnotato(
     if (!Array.isArray(tratti) || tratti.length === 0) continue;
     const page = pdf.addPage([FOGLIO_LAVAGNA.w, FOGLIO_LAVAGNA.h]);
     page.drawRectangle({ x: 0, y: 0, width: FOGLIO_LAVAGNA.w, height: FOGLIO_LAVAGNA.h, color: rgb(1, 1, 1) });
-    disegna(page, tratti as Tratto[], null);
+    disegna(page, tratti as Tratto[], null, font);
   }
   pdf.setTitle(`${titolo} (annotato)`);
   pdf.setProducer('AQF · PDF platform utility of UnivAQ');
