@@ -527,9 +527,9 @@ export default function Presentazione() {
     if (!pdf) return;
     let volte = 0;
     try {
-      volte = Number(localStorage.getItem('aqf.suggerimento-uscita') ?? 0);
+      volte = Number(localStorage.getItem('aqf.suggerimento-v2') ?? 0);
       if (volte >= 3) return;
-      localStorage.setItem('aqf.suggerimento-uscita', String(volte + 1));
+      localStorage.setItem('aqf.suggerimento-v2', String(volte + 1));
     } catch {
       /* senza memoria lo si mostra comunque */
     }
@@ -981,10 +981,13 @@ export default function Presentazione() {
         const dy = e.clientY - t.y0;
         const dt = Date.now() - t.t0;
         if (t.prudente) {
-          // Pencil in mano: solo uno scorrimento deciso sfoglia; tocchi e appoggi non fanno nulla.
-          if (Math.abs(dx) > 90 && Math.abs(dx) > Math.abs(dy) * 2 && dt < 700) naviga(dx < 0 ? 1 : -1);
+          // Pencil in mano: uno scorrimento sfoglia, tocchi e appoggi lenti no (il palmo non scorre veloce).
+          const ok = Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 900;
+          diag(`scorrimento dx=${Math.round(dx)} dy=${Math.round(dy)} ${dt}ms, Pencil in mano → ${ok ? 'pagina' : 'ignorato'}`);
+          if (ok) naviga(dx < 0 ? 1 : -1);
           return;
         }
+        if (t.mosso) diag(`scorrimento dx=${Math.round(dx)} dy=${Math.round(dy)} ${dt}ms`);
         if (t.vista.scala <= 1.01 && Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2 && dt < 1000) {
           naviga(dx < 0 ? 1 : -1);
           return;
@@ -1419,7 +1422,7 @@ export default function Presentazione() {
             boxShadow: '0 8px 30px rgba(0,0,0,.4)',
           }}
         >
-          <strong>Per uscire:</strong> tocca due volte la <strong>✕</strong> in alto a sinistra (o premi Esc).
+          <strong>Slide:</strong> frecce ‹ › in basso a sinistra (con la Pencil o col dito), o scorri col dito. <strong>Per uscire:</strong> due tocchi sulla ✕ in alto a sinistra.
           <br />
           <strong>Strumenti di disegno:</strong> tieni la punta della Pencil ferma sul vetro per mezzo secondo.
         </div>
@@ -1446,6 +1449,36 @@ export default function Presentazione() {
           ))}
         </div>
       )}
+      {/* Frecce sempre a portata, per la Pencil e per il dito: stanno fuori dal foglio,
+          quindi le regole contro il palmo non le riguardano. In basso a sinistra,
+          lontano dal palmo di chi scrive con la destra. */}
+      {!comandi && !barraVisibile && (
+        <div data-resta-aperta style={{ position: 'absolute', left: 'max(10px, env(safe-area-inset-left))', bottom: 'max(10px, env(safe-area-inset-bottom))', zIndex: 8, display: 'flex', gap: 8 }}>
+          {([-1, 1] as const).map((passo) => (
+            <button
+              key={passo}
+              type="button"
+              onClick={() => naviga(passo)}
+              aria-label={passo < 0 ? 'Slide precedente' : 'Slide successiva'}
+              title={passo < 0 ? 'Indietro' : 'Avanti'}
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 14,
+                border: 'none',
+                background: 'rgba(28,28,26,.42)',
+                color: '#fff',
+                font: '700 26px/1 var(--font)',
+                cursor: 'pointer',
+                padding: 0,
+                touchAction: 'manipulation',
+              }}
+            >
+              {passo < 0 ? '‹' : '›'}
+            </button>
+          ))}
+        </div>
+      )}
       {vista.scala > 1.01 && (
         <button
           type="button"
@@ -1454,7 +1487,8 @@ export default function Presentazione() {
           title="Torna a pagina intera"
           style={{
             position: 'absolute',
-            left: 'max(12px, env(safe-area-inset-left))',
+            left: '50%',
+            transform: 'translateX(-50%)',
             bottom: 'max(12px, env(safe-area-inset-bottom))',
             zIndex: 8,
             border: 'none',
