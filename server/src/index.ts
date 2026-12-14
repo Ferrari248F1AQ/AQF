@@ -8,6 +8,7 @@ import { config } from './config.js';
 import { riprendiConversioni } from './conversione.js';
 import { chiudiDb, db } from './db.js';
 import { rotteAccesso } from './routes/accesso.js';
+import { rotteCondivisioni } from './routes/condivisioni.js';
 import { rotteDiretta } from './routes/diretta.js';
 import { rotteLibreria } from './routes/libreria.js';
 import { chiudiRegistrazioniAbbandonate, rotteRegistrazioni } from './routes/registrazioni.js';
@@ -73,6 +74,7 @@ await app.register(rotteLibreria);
 await app.register(rotteRegistrazioni);
 await app.register(rotteSistema);
 await app.register(rotteDiretta);
+await app.register(rotteCondivisioni);
 
 // L'applicazione web è a pagina singola: ogni indirizzo che non è un file o
 // un'API restituisce index.html, e ci pensa il router del browser.

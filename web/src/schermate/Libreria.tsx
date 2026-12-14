@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { byte, caricaFile, del, get, patch, post, type Documento, type Libreria as DatiLibreria } from '../api';
 import { avvisa, chiediTesto, conferma, scegliCartella, Tendina } from '../dialoghi';
+import { FinestraCondivisione } from '../componenti/Condividi';
 import { entraSchermoIntero } from '../presentazione/schermoIntero';
 
 const ACCETTATI = '.pdf,.ppt,.pptx,.odp,.key,application/pdf';
@@ -17,6 +18,7 @@ export function Libreria() {
   const [caricamento, setCaricamento] = useState<number | null>(null);
   const [rilascio, setRilascio] = useState(false);
   const scegliFile = useRef<HTMLInputElement>(null);
+  const [condivisione, setCondivisione] = useState<Documento | null>(null);
 
   const ricarica = useCallback(async () => {
     try {
@@ -97,6 +99,7 @@ export function Libreria() {
       },
     },
     'separatore' as const,
+    ...(d.stato === 'pronto' ? [{ testo: '🔗 Condividi con gli studenti (link e QR)', azione: () => setCondivisione(d) }] : []),
     ...(d.stato === 'pronto'
       ? [{ testo: '🖍️ Scarica PDF con annotazioni', azione: () => window.open(`/api/documenti/${d.id}/annotato`, '_blank') }]
       : []),
@@ -300,6 +303,7 @@ export function Libreria() {
           )}
         </section>
       )}
+      {condivisione && <FinestraCondivisione documentoId={condivisione.id} titolo={condivisione.titolo} onChiudi={() => setCondivisione(null)} />}
     </div>
   );
 }

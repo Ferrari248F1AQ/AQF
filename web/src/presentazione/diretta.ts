@@ -22,6 +22,8 @@ export interface StatoDiretta {
   mostraSegni: boolean;
   /** La parte di pagina inquadrata, normalizzata: [x0, y0, x1, y1]. */
   riquadro: [number, number, number, number];
+  /** Il QR del link alle slide, quando è mostrato in aula. */
+  qr?: { url: string; svg: string } | null;
 }
 
 /** Il tratto in corso: `da` = quanti punti ha già lo specchio (0 = da capo, con strumento e colore). */

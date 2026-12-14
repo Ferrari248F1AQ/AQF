@@ -3,6 +3,7 @@ import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { Dialoghi } from './dialoghi';
 import { NOME, SOTTOTITOLO } from './marchio';
 import { Accesso } from './schermate/Accesso';
+import { Condivisioni } from './schermate/Condivisioni';
 import { Impostazioni } from './schermate/Impostazioni';
 import { Libreria } from './schermate/Libreria';
 import { Registrazioni } from './schermate/Registrazioni';
@@ -47,6 +48,7 @@ export function App() {
         <Route path="/" element={<Telaio><Libreria /></Telaio>} />
         <Route path="/cartella/:id" element={<Telaio><Libreria /></Telaio>} />
         <Route path="/registrazioni" element={<Telaio><Registrazioni /></Telaio>} />
+        <Route path="/condivisioni" element={<Telaio><Condivisioni /></Telaio>} />
         <Route path="/impostazioni" element={<Telaio><Impostazioni /></Telaio>} />
         <Route
           path="/utenti"
@@ -77,6 +79,9 @@ function Telaio({ children }: { children: ReactNode }) {
           </NavLink>
           <NavLink to="/registrazioni">
             🎙️ <span className="etichetta">Registrazioni</span>
+          </NavLink>
+          <NavLink to="/condivisioni">
+            🔗 <span className="etichetta">Condivisioni</span>
           </NavLink>
           {utente?.ruolo === 'admin' && (
             <NavLink to="/utenti">

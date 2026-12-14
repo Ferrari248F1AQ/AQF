@@ -3,7 +3,8 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as EventoPuntatore } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { api, get, patch, type Documento } from '../api';
+import { api, get, patch, type Condivisione, type Documento } from '../api';
+import { condivisioneAttiva, copia, SchermoQr } from '../componenti/Condividi';
 import { avvisa } from '../dialoghi';
 import { useSessione } from '../sessione';
 import { Cronometro, useInizioLezione } from './Cronometro';
@@ -155,6 +156,8 @@ export default function Presentazione() {
   const [notaAperta, setNotaAperta] = useState<PuntoSegno | null>(null);
   const [laser, setLaser] = useState<{ x: number; y: number; t: number }[]>([]);
   const [comandi, setComandi] = useState(false);
+  /** Il link alle slide mostrato a tutto schermo in aula (e sullo specchio). */
+  const [qrInAula, setQrInAula] = useState<Condivisione | null>(null);
 
   // --- Diretta verso il proiettore (/specchio) ---------------------------------
 
@@ -259,10 +262,11 @@ export default function Presentazione() {
         lavagna,
         mostraSegni,
         riquadro: [t(-sx / w), t(-sy / h), t((schermo.w - sx) / w), t((schermo.h - sy) / h)],
+        qr: qrInAula ? { url: qrInAula.url, svg: qrInAula.qr } : null,
       });
     });
     return () => cancelAnimationFrame(id_);
-  }, [pdf, box, diretta.collegato, id, pagina, lavagna, mostraSegni, vista, schermo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pdf, box, diretta.collegato, id, pagina, lavagna, mostraSegni, vista, schermo, qrInAula]); // eslint-disable-line react-hooks/exhaustive-deps
   const segniPagina = annotazioni[chiave];
   useEffect(() => {
     if (!pdf || !diretta.collegato || diretta.specchi === 0) return;
@@ -1219,6 +1223,36 @@ export default function Presentazione() {
         </div>
       )}
 
+      {qrInAula && (
+        <SchermoQr
+          url={qrInAula.url}
+          svg={qrInAula.qr}
+          sottotitolo={qrInAula.annotazioni ? 'PDF con le annotazioni' : 'PDF senza annotazioni'}
+          onChiudi={() => setQrInAula(null)}
+          comandi={
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button type="button" className="pulsante piccolo" onClick={() => void copia(qrInAula.url)}>
+                📋 Copia
+              </button>
+              <button
+                type="button"
+                className="pulsante piccolo"
+                onClick={() =>
+                  void patch<Condivisione>(`/api/condivisioni/${qrInAula.id}`, { annotazioni: !qrInAula.annotazioni })
+                    .then(setQrInAula)
+                    .catch((err: Error) => avvisa(err.message))
+                }
+              >
+                {qrInAula.annotazioni ? 'Togli le annotazioni' : 'Includi le annotazioni'}
+              </button>
+              <button type="button" className="pulsante piccolo primario" onClick={() => setQrInAula(null)}>
+                Chiudi
+              </button>
+            </div>
+          }
+        />
+      )}
+
       {notaAperta && (
         <ComponiNota
           colore={colore}
@@ -1331,6 +1365,17 @@ export default function Presentazione() {
             {registrando ? `■ Stop · ${infoRegistrazione}` : '🎙️ Registra'}
           </BottoneComando>
         )}
+        <BottoneComando
+          onClick={() =>
+            void condivisioneAttiva(id, true)
+              .then((c) => setQrInAula(c))
+              .catch((err: Error) => avvisa(err.message))
+          }
+          titolo="Mostra il link e il QR delle slide in PDF"
+          largo
+        >
+          🔗 Condividi
+        </BottoneComando>
         <BottoneComando onClick={alternaLavagna} titolo={lavagna ? 'Torna alla slide (L)' : 'Apri la lavagna (L)'} attivo={lavagna !== null} coloreAttivo="#e3ab2f" largo>
           {lavagna ? '↩︎ Slide' : '⬜ Lavagna'}
         </BottoneComando>

@@ -4,6 +4,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { get } from '../api';
+import { SchermoQr } from '../componenti/Condividi';
 import { useDiretta, type MessaggioDiretta, type StatoDiretta, type TrattoDiretta } from './diretta';
 import { PaginaPdf } from './PaginaPdf';
 import { esciSchermoIntero, useSchermoIntero } from './schermoIntero';
@@ -429,6 +430,8 @@ export default function Specchio() {
             <div style={{ font: '400 14px var(--font)', color: 'rgba(255,255,255,.4)' }}>F schermo intero</div>
           </div>
         )}
+
+        {stato?.qr && <SchermoQr url={stato.qr.url} svg={stato.qr.svg} />}
 
         {/* Il collegamento caduto si deve vedere: un'immagine ferma sembra una lezione in pausa. */}
         {!diretta.collegato && pronto && (

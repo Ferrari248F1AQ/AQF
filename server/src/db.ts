@@ -91,6 +91,20 @@ CREATE TABLE IF NOT EXISTS registrazione (
 
 CREATE INDEX IF NOT EXISTS documento_cartella ON documento(proprietario_id, cartella_id);
 CREATE INDEX IF NOT EXISTS registrazione_doc ON registrazione(documento_id);
+
+-- Link pubblici al PDF di un documento, da dare agli studenti.
+CREATE TABLE IF NOT EXISTS condivisione (
+  id TEXT PRIMARY KEY,
+  proprietario_id TEXT NOT NULL REFERENCES utente(id) ON DELETE CASCADE,
+  documento_id TEXT NOT NULL REFERENCES documento(id) ON DELETE CASCADE,
+  codice TEXT NOT NULL UNIQUE,
+  annotazioni INTEGER NOT NULL DEFAULT 0,
+  creata_il TEXT NOT NULL,
+  revocata_il TEXT,
+  aperture INTEGER NOT NULL DEFAULT 0,
+  ultima_apertura TEXT
+);
+CREATE INDEX IF NOT EXISTS condivisione_doc ON condivisione(documento_id);
 `;
 
 export function db(): Database.Database {

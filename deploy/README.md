@@ -66,6 +66,13 @@ Il microfono funziona solo in HTTPS: le registrazioni vanno fatte
 dall'indirizzo del tunnel. Lo specchio per il proiettore usa una WebSocket su
 `/api/diretta`: il tunnel Cloudflare la lascia passare senza configurazioni. Dall'IP in rete interna tutto il resto funziona.
 
+### Link condivisi agli studenti
+
+I link pubblici (`/s/codice`) usano l'indirizzo da cui apri la piattaforma: aprila
+dall'hostname del tunnel quando li crei, oppure fissa l'indirizzo in
+`/etc/aqf/aqf.env` con `AQF_URL_PUBBLICO=https://lezioni.tuodominio.it` e
+`sudo systemctl restart aqf`. Chi ha il link vede solo quel PDF.
+
 ## 5. Scegliere il disco dei dati
 
 Di default tutto va in `/var/lib/aqf` (disco interno). Da **Impostazioni →

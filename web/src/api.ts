@@ -193,3 +193,24 @@ export function data(iso: string | null | undefined): string {
   if (!iso) return '—';
   return new Date(iso).toLocaleString('it-IT', { dateStyle: 'medium', timeStyle: 'short' });
 }
+
+export interface Condivisione {
+  id: string;
+  documento_id: string;
+  documento_titolo: string | null;
+  codice: string;
+  url: string;
+  annotazioni: boolean;
+  attiva: boolean;
+  creata_il: string;
+  revocata_il: string | null;
+  aperture: number;
+  ultima_apertura: string | null;
+  /** Il QR del link, già come SVG. */
+  qr: string;
+}
+
+/** Il link senza «https://»: è quello che si legge dal proiettore e si scrive a mano. */
+export function linkCorto(url: string): string {
+  return url.replace(/^https?:\/\//, '');
+}
