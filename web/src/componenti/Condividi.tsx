@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { del, get, linkCorto, patch, post, type Condivisione } from '../api';
 import { avvisa, conferma } from '../dialoghi';
+import { useDiretta } from '../presentazione/diretta';
 
 /**
  * La condivisione di un documento con gli studenti: un link pubblico e corto
@@ -37,6 +39,7 @@ function Qr({ svg, lato }: { svg: string; lato: number }) {
 
 /** Le azioni su una condivisione, uguali nel pannello e nella pagina «Condivisioni». */
 export function AzioniCondivisione({ c, onCambio }: { c: Condivisione; onCambio: (n: Condivisione | null) => void }) {
+  const [inAula, setInAula] = useState(false);
   const fai = async (f: () => Promise<Condivisione | null>, ok?: string) => {
     try {
       onCambio(await f());
@@ -49,6 +52,10 @@ export function AzioniCondivisione({ c, onCambio }: { c: Condivisione; onCambio:
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
       {c.attiva && (
         <>
+          <button type="button" className="pulsante piccolo primario" onClick={() => setInAula(true)}>
+            📽 Mostra in aula
+          </button>
+          {inAula && <ProiettaQr c={c} onChiudi={() => setInAula(false)} />}
           <button type="button" className="pulsante piccolo" onClick={() => void copia(c.url)}>
             📋 Copia link
           </button>
@@ -103,11 +110,22 @@ export function AzioniCondivisione({ c, onCambio }: { c: Condivisione; onCambio:
 }
 
 /** Il riquadro di una condivisione: QR, link corto, stato e azioni. */
-export function SchedaCondivisione({ c, onCambio, conTitolo }: { c: Condivisione; onCambio: (n: Condivisione | null) => void; conTitolo?: boolean }) {
+export function SchedaCondivisione({
+  c,
+  onCambio,
+  conTitolo,
+  grande,
+}: {
+  c: Condivisione;
+  onCambio: (n: Condivisione | null) => void;
+  conTitolo?: boolean;
+  /** QR grande, leggibile anche da qualche passo: nella finestra di condivisione. */
+  grande?: boolean;
+}) {
   return (
-    <div className="scheda riga" style={{ alignItems: 'center', gap: 16, opacity: c.attiva ? 1 : 0.65 }}>
-      <Qr svg={c.qr} lato={112} />
-      <div className="principale" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div className="scheda riga" style={{ alignItems: 'center', gap: 16, opacity: c.attiva ? 1 : 0.65, flexDirection: grande ? 'column' : undefined }}>
+      <Qr svg={c.qr} lato={grande ? 220 : 112} />
+      <div className="principale" style={{ display: 'flex', flexDirection: 'column', gap: 6, ...(grande ? { flex: 'none', width: '100%', alignItems: 'center', textAlign: 'center' } : {}) }}>
         {conTitolo && <strong style={{ overflowWrap: 'anywhere' }}>{c.documento_titolo}</strong>}
         <div style={{ font: '700 18px ui-monospace, monospace', overflowWrap: 'anywhere', textDecoration: c.attiva ? undefined : 'line-through' }}>{linkCorto(c.url)}</div>
         <div className="nota">
@@ -138,7 +156,7 @@ export function FinestraCondivisione({ documentoId, titolo, onChiudi }: { docume
         {elenco === null ? (
           <p className="nota">Carico…</p>
         ) : attiva ? (
-          <SchedaCondivisione c={attiva} onCambio={() => void ricarica()} />
+          <SchedaCondivisione c={attiva} grande onCambio={() => void ricarica()} />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' }}>
             <button
@@ -188,5 +206,45 @@ export function SchermoQr({ url, svg, sottotitolo, onChiudi, comandi }: { url: s
         {comandi}
       </div>
     </div>
+  );
+}
+
+/**
+ * Link e QR a tutto schermo, dalla libreria o dalla pagina Condivisioni: si
+ * vedono sull'iPad (e quindi col mirroring) e, se è aperto, sullo specchio del
+ * proiettore, che mostra anche la prima pagina del documento.
+ */
+function ProiettaQr({ c, onChiudi }: { c: Condivisione; onChiudi: () => void }) {
+  const diretta = useDiretta('presentatore', () => undefined);
+  const stato = (qr: { url: string; svg: string } | null) =>
+    diretta.invia({ tipo: 'stato', documento: c.documento_id, pagina: 1, lavagna: null, mostraSegni: false, riquadro: [0, 0, 1, 1], qr });
+  useEffect(() => {
+    if (diretta.collegato) stato({ url: c.url, svg: c.qr });
+  }, [diretta.collegato, c.url, c.qr, c.documento_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Il QR si toglie dallo specchio prima di chiudere: dopo, il collegamento non c'è più.
+  const chiudi = () => {
+    stato(null);
+    window.setTimeout(onChiudi, 60);
+  };
+  useEffect(() => {
+    const tasto = (e: KeyboardEvent) => e.key === 'Escape' && chiudi();
+    window.addEventListener('keydown', tasto);
+    return () => window.removeEventListener('keydown', tasto);
+  });
+  return createPortal(
+    <div style={{ position: 'fixed', inset: 0, zIndex: 100 }}>
+      <SchermoQr
+        url={c.url}
+        svg={c.qr}
+        sottotitolo={`${c.annotazioni ? 'PDF con le annotazioni' : 'PDF senza annotazioni'}${diretta.specchi > 0 ? ' · anche sul proiettore' : ''}`}
+        onChiudi={chiudi}
+        comandi={
+          <button type="button" className="pulsante piccolo primario" onClick={chiudi}>
+            Chiudi
+          </button>
+        }
+      />
+    </div>,
+    document.body,
   );
 }
