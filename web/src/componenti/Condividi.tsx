@@ -140,7 +140,7 @@ export function FinestraCondivisione({ documentoId, titolo, onChiudi }: { docume
         ) : attiva ? (
           <SchedaCondivisione c={attiva} onCambio={() => void ricarica()} />
         ) : (
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' }}>
             <button
               type="button"
               className="pulsante primario"
@@ -149,18 +149,9 @@ export function FinestraCondivisione({ documentoId, titolo, onChiudi }: { docume
                 await ricarica();
               }}
             >
-              🔗 Crea il link (PDF pulito)
+              🔗 Crea il link
             </button>
-            <button
-              type="button"
-              className="pulsante"
-              onClick={async () => {
-                await post('/api/condivisioni', { documento_id: documentoId, annotazioni: true });
-                await ricarica();
-              }}
-            >
-              🖍️ Crea il link con le annotazioni
-            </button>
+            <span className="nota">Il PDF parte senza annotazioni; se vuoi le aggiungi dopo.</span>
           </div>
         )}
         {elenco && elenco.some((c) => !c.attiva) && (
